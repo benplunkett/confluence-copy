@@ -304,15 +304,11 @@ def get_space_documents_recursively(space_key, url, username, pwd):
               key=lambda x: x.data.page_data['extensions']['position'])
 
 
-def create_space(space_name, url, username, pwd):
+def create_space(space_key, space_name, url, username, pwd):
     """
         Create a new space.
     """
     uri = "{}space".format(url)
-
-    # generate space key from space name, format: https://support.atlassian.com/confluence-cloud/docs/choose-a-space-key/
-    pattern = re.compile('[\W_]+')
-    space_key = pattern.sub('', space_name)
 
     payload = {
         "key": space_key,
@@ -330,12 +326,12 @@ def create_space(space_name, url, username, pwd):
         'Content-Type': 'application/json'
     }
 
-    response = requests.request(
-        "POST", uri, auth=HTTPBasicAuth(username, pwd), headers=headers, data=json.dumps(payload))
+    #response = requests.request(
+    #    "POST", uri, auth=HTTPBasicAuth(username, pwd), headers=headers, data=json.dumps(payload))
 
-    if not response.status_code == 200:
-        raise Exception("Failed to create space {} - {}".format(
-            space_name, space_key), response.text)
+    #if not response.status_code == 200:
+    #    raise Exception("Failed to create space {} - {}".format(
+    #        space_name, space_key), response.text)
 
     logging.info("Created new create space key: {}, name:{}".format(
         space_name, space_key))
@@ -440,7 +436,8 @@ def update_page(source_id: Annotated[str, typer.Option(help="Page id in source C
 
 @app.command()
 def copy_space(source_space_key: Annotated[str, typer.Option(help="Space key in source Confluence.")],
-               destination_new_space_name: Annotated[str, typer.Option(help="New space name in destination Confluence.")]):
+                destination_space_key: Annotated[str, typer.Option(help="Space key in destination Confluence.")],
+                destination_new_space_name: Annotated[str, typer.Option(help="New space name in destination Confluence.")]):
     """
         Copy entire space from source Confluence to destination Confluence
     """
@@ -450,8 +447,8 @@ def copy_space(source_space_key: Annotated[str, typer.Option(help="Space key in 
     get_space_documents_recursively(
         source_space_key, SOURCE_CONFLUENCE_LINK, SOURCE_CONFLUENCE_USERNAME, SOURCE_CONFLUENCE_API_TOKEN)
 
-    # space_key = create_space(destination_new_space_name, DESTINATION_CONFLUENCE_LINK,
-    #              DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
+    space_key = create_space(destination_space_key, destination_new_space_name, DESTINATION_CONFLUENCE_LINK,
+                DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
 
 
 @app.command()
