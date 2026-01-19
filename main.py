@@ -3,12 +3,11 @@ from itertools import repeat
 import json
 import logging
 import os
+import pdb
 import shutil
 import requests
-import re
 import typer
 from dotenv import load_dotenv
-from multiprocessing.pool import ThreadPool
 from requests.auth import HTTPBasicAuth
 from typing_extensions import Annotated
 from os import listdir
@@ -40,10 +39,10 @@ DESTINATION_CONFLUENCE_API_TOKEN = os.getenv(
 
 def get_page_details(page_id: str, url: str, username: str, pwd: str):
     """
-        fetch page body
+        fetch page body using Confluence v2 API
     """
     logging.info("Reading Page Body of {} from {}".format(page_id, url))
-    uri = "{}/content/{}?expand=body.storage,version,space".format(
+    uri = "{}/api/v2/pages/{}?body-format=storage".format(
         url, page_id)
     response = requests.request(
         "GET", uri, auth=HTTPBasicAuth(username, pwd))
@@ -54,46 +53,36 @@ def get_page_details(page_id: str, url: str, username: str, pwd: str):
 
 def update_page_body(page_id: str, source_page_details: dict, url: str, username: str, pwd: str):
     """
-        Update page body
+        Update page body using Confluence v2 API
     """
-    verson_comment = "confluence-copier: SourceURL: {}, SourcePageID: {}, SourcePageVersion: {}, SourcePageSpace: {}, SourcePageName: {}, User: {}".format(
-        source_page_details['_links']['base'], source_page_details['id'], source_page_details['title'], source_page_details['version']['number'], source_page_details['space']['name'], username)
+    version_comment = "confluence-copier: SourceURL: {}, SourcePageID: {}, SourcePageVersion: {}, SourceSpace: {}, SourcePageName: {}, User: {}".format(
+        source_page_details['_links']['base'], source_page_details['id'], source_page_details['version']['number'], source_page_details['spaceId'], source_page_details['title'], username)
 
     logging.info("Updating body of the page {} on {}".format(page_id, url))
 
     destination_page_details = get_page_details(
-        page_id, DESTINATION_CONFLUENCE_LINK, DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
+        page_id, url, username, pwd)
 
-    uri = "{}/content/{}".format(
-        url, page_id)
+    uri = "{}/api/v2/pages/{}".format(url, page_id)
 
     payload = {
-        "version": {
-            "number": destination_page_details['version']['number']+1,
-            "message": verson_comment
-        },
-        "type": "page",
+        "id": page_id,
+        "status": "current",
+        "title": destination_page_details['title'],
+        "ownerId": source_page_details['ownerId'],
         "body": {
-            "storage": {
-                "value": source_page_details['body']['storage']['value'],
-                "representation": "storage"
-            }
+            "value": source_page_details['body']['storage']['value'],
+            "representation": "storage"
         },
-        "metadata": {
-            "properties": {
-                "content-appearance-draft": {
-                    "value": "full-width"
-                },
-                "content-appearance-published": {
-                    "value": "full-width"
-                }
-            }
-        },
-        "title": destination_page_details['title']
+        "version": {
+            "number": destination_page_details['version']['number'] + 1,
+            "message": version_comment
+        }
     }
 
     headers = {
         'Content-Type': 'application/json',
+        'Accept': 'application/json'
     }
 
     response = requests.request(
@@ -105,12 +94,12 @@ def update_page_body(page_id: str, source_page_details: dict, url: str, username
 
 def get_attachment_list(page_id: str, url: str, username: str, pwd: str):
     """
-        fetch list of attachments per page
+        fetch list of attachments per page using Confluence v2 API
     """
     logging.info("Read page attachments (image, GIF, Videos, file, etc) of {} from {}".format(
         page_id, url))
 
-    attachments_uri = "{}/content/{}/child/attachment?limit=100000".format(
+    attachments_uri = "{}/api/v2/pages/{}/attachments?limit=250".format(
         url, page_id)
     response = requests.request(
         "GET", attachments_uri, auth=HTTPBasicAuth(username, pwd))
@@ -121,19 +110,15 @@ def get_attachment_list(page_id: str, url: str, username: str, pwd: str):
 
 def download_file(attachment, temp_folder, page_id: str, url: str, username: str, pwd: str):
     logging.info(
-        "Downloading attachment {} - {} from {}".format(attachment['id'], attachment['title'], url))
-    download_uri = "{}/content/{}/child/attachment/{}/download".format(
-        url, page_id, attachment['id'])
+        "Downloading attachment {} - {} from {}".format(attachment['id'], attachment['title'], attachment['downloadLink']))
 
     response = requests.request(
-        "GET", download_uri, auth=HTTPBasicAuth(username, pwd))
+        "GET", url + attachment['downloadLink'], auth=HTTPBasicAuth(username, pwd), timeout=60)
 
     if not response.status_code == 200:
         logging.error("Could not download {} with id {}".format(
             attachment['title'], attachment['id']))
         logging.error(response.text)
-        # raise Exception("Failed to download attachment {} - {}".format(
-        #     attachment['id'], attachment['title']), response.text)
 
     with open('{}/{}'.format(temp_folder, attachment['title']),
               'wb') as file:
@@ -142,11 +127,11 @@ def download_file(attachment, temp_folder, page_id: str, url: str, username: str
 
 def download_attachments(page_id: str, url: str, username: str, pwd: str):
     """
-        Download page attachments
+        Download page attachments using Confluence v2 API
     """
 
     attachments = get_attachment_list(page_id, url, username, pwd)
-    # print(attachments)
+
     logging.info("Found {} attachments for page {} on {}".format(
         len(attachments), page_id, url))
 
@@ -155,15 +140,16 @@ def download_attachments(page_id: str, url: str, username: str, pwd: str):
 
     temp_folder = "temp/{}".format(page_id)
     logging.info(
-        "Downloading attachments to a temperory folder {}".format(temp_folder))
+        "Downloading attachments to a temporary folder {}".format(temp_folder))
     os.makedirs(temp_folder, exist_ok=True)
 
-    pool = Pool(cpu_count())
+    pool = Pool(1)
 
     pool.map(partial(download_file, temp_folder=temp_folder,
                      page_id=page_id, url=url, username=username, pwd=pwd), attachments)
-    # for attachment in attachments:
-    #     download_file(attachment, temp_folder, page_id, url, username, pwd)
+    
+    pool.close()
+    pool.join()
 
 
 def upload_attachments(folder_id, page_id: str, url: str, username: str, pwd: str):
@@ -177,7 +163,7 @@ def upload_attachments(folder_id, page_id: str, url: str, username: str, pwd: st
         logging.info("No attachments for upload")
         return
 
-    upload_uri = "{}/content/{}/child/attachment".format(
+    upload_uri = "{}/rest/api/content/{}/child/attachment".format(
         url, page_id)
 
     file_names = [f for f in listdir(
@@ -230,7 +216,7 @@ def remove_page_attachments(page_id, url, username, pwd):
     for attachment in attachments:
         logging.info("Deleting attachment {} - {} ({})".format(
             attachment['id'], attachment['title'], url))
-        delete_uri = "{}/content/{}".format(url, attachment['id'])
+        delete_uri = "{}/rest/api/content/{}".format(url, attachment['id'])
         response = requests.request(
             "DELETE", delete_uri, auth=HTTPBasicAuth(username, pwd))
         if not response.status_code == 204:
@@ -249,123 +235,111 @@ def cleanup_temp_files():
     shutil.rmtree('temp')
 
 
-def get_space_documents_recursively(space_key, url, username, pwd):
+def get_space_documents_recursively(space_id, url, username, pwd):
     """
-        Recursively get list of documents in a space.
+        Recursively get list of documents in a space using Confluence v2 API.
     """
 
-    logging.info("Reading space hierarchy: {} from {}".format(space_key, url))
+    logging.info("Reading space hierarchy: {} from {}".format(space_id, url))
 
-    attachments_uri = "{}/content?type=page&spaceKey={}&status=current&limit=20000&expand=ancestors,descendants.page".format(
-        url, space_key)
+    # Get all pages using v2 API
+    pages_uri = "{}/api/v2/pages?limit=250&status=current&space-id={}".format(url, space_id)
     response = requests.request(
-        "GET", attachments_uri, auth=HTTPBasicAuth(username, pwd))
+        "GET", pages_uri, auth=HTTPBasicAuth(username, pwd))
     if not response.status_code == 200:
-        raise Exception("Failed to read page attachments", response.text)
+        raise Exception("Failed to read pages", response.text)
     data = response.json()['results']
 
     # init space tree
     tree = Tree()
 
-    tree.create_node(space_key, space_key)
-
-    # loop over list of pages.
+    # Store pages with missing parents to process later
+    pending_pages = []
+    
     for page in data:
-        if len(page['ancestors']) == 0:  # root node
-            node = tree.get_node(page['id'])
 
-            if node is None:
-                tree.create_node(page['title'], page['id'],
-                                 parent=space_key, data=Page(page))
+        # If parent doesn't exist yet, add to pending
+        if page['parentId'] is not None and tree.get_node(page['parentId']) is None:
+            pending_pages.append(page)
+            continue
+
+        # Create node if parent exists
+        tree.create_node(page['title'], page['id'], parent=page['parentId'], data=Page(page))
+    
+    # Process pending pages recursively until all are added
+    max_attempts = len(data)
+    attempts = 0
+    while pending_pages and attempts < max_attempts:
+        page = pending_pages.pop(0)
+
+        if tree.get_node(page['parentId']) is not None:
+            tree.create_node(page['title'], page['id'], parent=page['parentId'], data=Page(page))
+            attempts = 0
         else:
-            """
-                leaf node. has ancestor info in order. We loop over every ancenstor, 
-                add it as a node and then add the current page as a child to the last/nearest ancestor.
-            """
-            for counter, ancestor in enumerate(page['ancestors']):
-                # farthest ancestor has root as parent, else the parent will be the previous entry in the ancestors array.
-                parent = space_key if counter == 0 else page['ancestors'][(
-                    counter-1)]['id']
-                parent_node = tree.get_node(ancestor['id'])
+            # Re-add to end of queue if parent still doesn't exist
+            pending_pages.append(page)
+            attempts += 1
 
-                # add parent node only if not visited/added before.
-                if parent_node is None:
-                    tree.create_node(ancestor['title'],
-                                     ancestor['id'], parent=parent, data=Page(ancestor))
-
-            child_node = tree.get_node(page['id'])
-
-            # add leaf node only if not visited/added before.
-            if child_node is None:
-                tree.create_node(page['title'], page['id'],
-                                 parent=page['ancestors'][-1]['id'], data=Page(page))
-
-    tree.show(sorting=True,
-              key=lambda x: x.data.page_data['extensions']['position'])
+    tree.show(sorting=False)
+    
+    return tree
 
 
 def create_space(space_key, space_name, url, username, pwd):
     """
-        Create a new space.
+        Create a new space using Confluence v2 API.
     """
-    uri = "{}space".format(url)
+    uri = "{}/api/v2/spaces".format(url)
 
     payload = {
-        "key": space_key,
         "name": space_name,
+        "key": space_key,
         "description": {
-            "plain": {
-                "value": "Confluence-copier - User: {}".format(username),
-                "representation": "plain"
-            }
+            "value": "Confluence-copier - User: {}".format(username),
+            "representation": "plain"
         }
     }
 
     headers = {
-        'X-Atlassian-Token': 'nocheck',
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
     }
 
-    #response = requests.request(
-    #    "POST", uri, auth=HTTPBasicAuth(username, pwd), headers=headers, data=json.dumps(payload))
+    response = requests.request(
+        "POST", uri, auth=HTTPBasicAuth(username, pwd), headers=headers, data=json.dumps(payload))
 
-    #if not response.status_code == 200:
-    #    raise Exception("Failed to create space {} - {}".format(
-    #        space_name, space_key), response.text)
+    if not response.status_code == 201:
+        raise Exception("Failed to create space {} - {}".format(
+            space_name, space_key), response.text)
 
-    logging.info("Created new create space key: {}, name:{}".format(
-        space_name, space_key))
+    logging.info("Created new space key: {}, name: {}".format(
+        space_key, space_name))
 
-    return space_key
+    return response.json()['id']
 
 
-def create_page(space_key, parent_id, url, username, pwd, document_name):
+def create_page(space_id, parent_id, url, username, pwd, document_name):
     """
-        Create new document
+        Create new document using Confluence v2 API
     """
 
-    uri = "{}content".format(url)
+    uri = "{}/api/v2/pages".format(url)
 
     payload = {
-        "space": {
-            "key": space_key
-        },
-        "type": "page",
+        "spaceId": space_id,
         "title": document_name,
         "body": {
-            "storage": {
-                "value": "Document created using Confluence Copier",
-                "representation": "wiki"
-            }
-        }}
+            "representation": "storage",
+            "value": "Document created using Confluence Copier"
+        }
+    }
 
     if parent_id != -1:
-        payload['ancestors'] = []
-        payload['ancestors'].append({"id": str(parent_id)})
+        payload['parentId'] = str(parent_id)
 
     headers = {
-        'X-Atlassian-Token': 'nocheck',
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
     }
 
     response = requests.request(
@@ -373,7 +347,7 @@ def create_page(space_key, parent_id, url, username, pwd, document_name):
 
     if not response.status_code == 200:
         raise Exception("Failed to create document {} in space {} under parent {} in destination Confluence".format(
-            document_name, space_key, parent_id if parent_id != -1 else "ROOT"), response.text)
+            document_name, space_id, parent_id if parent_id != -1 else "ROOT"), response.text)
 
     logging.info("Created new document \"{}\" with id {} under parent {}".format(
         document_name, response.json()['id'], parent_id if parent_id != -1 else "ROOT"))
@@ -382,14 +356,8 @@ def create_page(space_key, parent_id, url, username, pwd, document_name):
 
 
 def get_document_name(document_id, url, username, password):
-    """
-        Create page name
-    """
-
-    uri = "{}content/{}".format(url, document_id)
-
+    uri = "{}/api/v2/pages/{}".format(url, document_id)
     headers = {
-        'X-Atlassian-Token': 'nocheck',
         'Content-Type': 'application/json'
     }
 
@@ -433,6 +401,30 @@ def update_page(source_id: Annotated[str, typer.Option(help="Page id in source C
 
     logging.info("Update operation completed!")
 
+def get_space_id(space_key, url, username, pwd):
+    """
+        fetch space id from space key
+    """
+    logging.info("Reading Space ID of space {} from {}".format(space_key, url))
+    uri = "{}/api/v2/spaces?keys={}".format(url, space_key)
+    response = requests.request(
+        "GET", uri, auth=HTTPBasicAuth(username, pwd))
+    if not response.status_code == 200:
+        raise Exception("Failed to read space id", response.text)
+    return response.json()['results'][0]['id']
+
+def get_homepage_id(space_key, url, username, pwd):
+    """
+        fetch space homepage id from space key
+    """
+    logging.info("Reading Home Page ID of space {} from {}".format(space_key, url))
+    uri = "{}/api/v2/spaces?keys={}&expand=homepage".format(url, space_key)
+    response = requests.request(
+        "GET", uri, auth=HTTPBasicAuth(username, pwd))
+    if not response.status_code == 200:
+        raise Exception("Failed to read space homepage id", response.text)
+    return response.json()['results'][0]['homepageId']
+
 
 @app.command()
 def copy_space(source_space_key: Annotated[str, typer.Option(help="Space key in source Confluence.")],
@@ -441,15 +433,29 @@ def copy_space(source_space_key: Annotated[str, typer.Option(help="Space key in 
     """
         Copy entire space from source Confluence to destination Confluence
     """
-    # get space docs
-    # upload space docs one by one including attachments and as new pages with hierarchy
 
-    get_space_documents_recursively(
-        source_space_key, SOURCE_CONFLUENCE_LINK, SOURCE_CONFLUENCE_USERNAME, SOURCE_CONFLUENCE_API_TOKEN)
+    source_space_id = get_space_id(space_key=source_space_key, url=SOURCE_CONFLUENCE_LINK,
+                                   username=SOURCE_CONFLUENCE_USERNAME, pwd=SOURCE_CONFLUENCE_API_TOKEN)
 
-    space_key = create_space(destination_space_key, destination_new_space_name, DESTINATION_CONFLUENCE_LINK,
+    tree = get_space_documents_recursively(
+        source_space_id, SOURCE_CONFLUENCE_LINK, SOURCE_CONFLUENCE_USERNAME, SOURCE_CONFLUENCE_API_TOKEN)
+
+    create_space(destination_space_key, destination_new_space_name, DESTINATION_CONFLUENCE_LINK,
                 DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
 
+    # iterate over tree and create pages
+    for node_id in tree.expand_tree(key=lambda n: n.data.page_data.get('position') or 0):
+        node = tree.get_node(node_id)
+        parent_node = tree.parent(node_id)
+        if parent_node is None:
+            doc_id = get_homepage_id(destination_space_key, DESTINATION_CONFLUENCE_LINK,
+                                     DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
+            tree[node_id].data.destination_id = doc_id
+            update_page(node.identifier, doc_id)
+        else:
+            dest_doc_id = copy_page(node.identifier, parent_node.data.destination_id, destination_space_key)
+            tree[node_id].data.destination_id = dest_doc_id
+        
 
 @app.command()
 def create_new_page(space_key: Annotated[str, typer.Option(help="Space key in destination Confluence.")],
@@ -461,7 +467,10 @@ def create_new_page(space_key: Annotated[str, typer.Option(help="Space key in de
     # get space docs
     # upload space docs one by one including attachments and as new pages with hierarchy
 
-    create_page(space_key, parent_id, DESTINATION_CONFLUENCE_LINK,
+    space_id = get_space_id(space_key=space_key, url=DESTINATION_CONFLUENCE_LINK,
+                username=DESTINATION_CONFLUENCE_USERNAME, pwd=DESTINATION_CONFLUENCE_API_TOKEN)
+
+    create_page(space_id, parent_id, DESTINATION_CONFLUENCE_LINK,
                 DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN, doc_name)
 
 
@@ -481,8 +490,11 @@ def copy_page(source_id: Annotated[str, typer.Option(help="Page id in source Con
 
     logging.info("Copying document {} - {} from {} to {}".format(new_doc_title,
                  source_id, SOURCE_CONFLUENCE_LINK, DESTINATION_CONFLUENCE_LINK))
+    
+    destination_space_id = get_space_id(space_key=destination_space_key, url=DESTINATION_CONFLUENCE_LINK,
+                                       username=DESTINATION_CONFLUENCE_USERNAME, pwd=DESTINATION_CONFLUENCE_API_TOKEN)
 
-    doc_id = create_page(destination_space_key, parent_id, DESTINATION_CONFLUENCE_LINK,
+    doc_id = create_page(destination_space_id, parent_id, DESTINATION_CONFLUENCE_LINK,
                          DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN, new_doc_title)
 
     source_page_details = get_page_details(
@@ -491,10 +503,6 @@ def copy_page(source_id: Annotated[str, typer.Option(help="Page id in source Con
     # Download attachments from source page
     download_attachments(source_id, SOURCE_CONFLUENCE_LINK,
                          SOURCE_CONFLUENCE_USERNAME, SOURCE_CONFLUENCE_API_TOKEN)
-
-    # Remove attachments from destination page TODO: May be reduandant
-    remove_page_attachments(doc_id, DESTINATION_CONFLUENCE_LINK,
-                            DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
 
     # # upload previously downloaded attachments to destination page
     upload_attachments(source_id, doc_id, DESTINATION_CONFLUENCE_LINK,
@@ -509,6 +517,39 @@ def copy_page(source_id: Annotated[str, typer.Option(help="Page id in source Con
 
     logging.info("Copy operation completed!")
 
+    return doc_id
+
+@app.command()
+def replace_page(source_id: Annotated[str, typer.Option(help="Page id in source Confluence.")],
+                 destination_id: Annotated[str, typer.Option(help="Page id in destination Confluence.")]
+                 ):
+    """
+        Replace an existing page in destination Confluence with a page from source Confluence.
+        Note: This operation deletes all existing attachments on the destination page before copying the source page and its attachments.
+    """
+    source_page_details = get_page_details(
+        source_id, SOURCE_CONFLUENCE_LINK, SOURCE_CONFLUENCE_USERNAME, SOURCE_CONFLUENCE_API_TOKEN)
+
+    # Download attachments from source page
+    download_attachments(source_id, SOURCE_CONFLUENCE_LINK,
+                         SOURCE_CONFLUENCE_USERNAME, SOURCE_CONFLUENCE_API_TOKEN)
+
+    # Remove attachments from destination page
+    remove_page_attachments(destination_id, DESTINATION_CONFLUENCE_LINK,
+                            DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
+
+    # # upload previously downloaded attachments to destination page
+    upload_attachments(source_id, destination_id, DESTINATION_CONFLUENCE_LINK,
+                       DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
+
+    # #Update destination page body
+    update_page_body(destination_id, source_page_details, DESTINATION_CONFLUENCE_LINK,
+                     DESTINATION_CONFLUENCE_USERNAME, DESTINATION_CONFLUENCE_API_TOKEN)
+
+    # Remove previosuly downloaded files from local folder
+    cleanup_temp_files()
+
+    logging.info("Replace operation completed!")
 
 if __name__ == "__main__":
     app()

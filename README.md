@@ -17,11 +17,11 @@ Confluence Copier requires `Python 3+` to run.
 
 ### `.env` configuration
 ```sh 
-    SOURCE_CONFLUENCE_LINK="https://domain.net/wiki/rest/api/"
+    SOURCE_CONFLUENCE_LINK="https://domain.net/wiki"
     SOURCE_CONFLUENCE_USERNAME="<email>"
     SOURCE_CONFLUENCE_API_TOKEN="<token>"
 
-    DESTINATION_CONFLUENCE_LINK="https://domain.net/wiki/rest/api/"
+    DESTINATION_CONFLUENCE_LINK="https://domain.net/wiki"
     DESTINATION_CONFLUENCE_USERNAME="<email>"
     DESTINATION_CONFLUENCE_API_TOKEN="<token>"
 ```
@@ -63,6 +63,15 @@ python main.py copy-page --source-id="123414" --parent-id="12312423" --destinati
 ```
 **Screenshot**
 ![Copy Page](<assets/copy-page.png>)
+
+### Copy Space
+
+The `copy-space` command is used to duplicate an entire Confluence space, including all pages, attachments, and page hierarchy. This command allows you to create a backup or clone of a space with a new name.
+
+**Usage:**
+```sh
+python main.py copy-space --source-space-key <source space key> --destination-new-space-name <destination space name> --destination-space-key <destination space key>
+```
 
 ## License
 
